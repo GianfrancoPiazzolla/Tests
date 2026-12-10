@@ -11,7 +11,7 @@
   <link rel="apple-touch-icon" href="icon-192x192.png">
   <link rel="manifest" href="manifest.json">
   <title>Trip Master</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script
     src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js"></script>
   <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
@@ -531,7 +531,10 @@
     .battery-fill::before {
       content: '';
       position: absolute;
-      inset: 0;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
       border-radius: 2px;
       pointer-events: none;
       /* curvatura cilindrica 3D del corpo */
@@ -692,7 +695,7 @@
     .map3d-toggle-btn {
       position: absolute;
       top: 6px;
-      right: 113px;
+      right: 85px;
       z-index: 20;
       background: var(--card-bg);
       border: 1px solid var(--border-color);
@@ -754,7 +757,7 @@
     .map-weather-btn {
       position: absolute;
       top: 6px;
-      right: 63px;
+      right: 35px;
       z-index: 20;
       background: var(--card-bg);
       border: 1px solid var(--border-color);
@@ -782,41 +785,10 @@
       box-shadow: 0 2px 8px rgba(41, 182, 246, 0.4);
     }
 
-    .map-sound-btn {
-      position: absolute;
-      top: 6px;
-      right: 35px;
-      z-index: 20;
-      background: var(--card-bg);
-      border: 1px solid var(--border-color);
-      color: var(--text-color);
-      border-radius: 8px;
-      padding: 3px 6px;
-      cursor: pointer;
-      font-size: 0.5rem;
-      font-family: 'JetBrains Mono', monospace;
-      font-weight: 700;
-      letter-spacing: 0.5px;
-      transition: all 0.2s ease;
-      box-shadow: var(--card-shadow);
-    }
-
-    .map-sound-btn:hover {
-      background: var(--border-color);
-      transform: translateY(-1px);
-    }
-
-    .map-sound-btn.active {
-      background: var(--danger);
-      color: #fff;
-      border-color: var(--danger);
-      box-shadow: 0 2px 8px rgba(255, 23, 68, 0.4);
-    }
-
     .map-poi-btn {
       position: absolute;
       top: 6px;
-      right: 88px;
+      right: 60px;
       z-index: 20;
       background: var(--card-bg);
       border: 1px solid var(--border-color);
@@ -1040,7 +1012,7 @@
     .map-heading-btn {
       position: absolute;
       top: 6px;
-      right: 143px;
+      right: 115px;
       z-index: 20;
       background: var(--card-bg);
       border: 1px solid var(--border-color);
@@ -2828,8 +2800,6 @@
           </div>
           <div class="poi-panel-loading" id="poiLoadingLabel" style="display:none;">⏳ Fetching data…</div>
         </div>
-        <button class="map-sound-btn" id="btnSoundDesign" onclick="toggleSoundDesign()"
-          title="Toggle Active Sound Design">🔊</button>
         <button class="map-fullscreen-btn" id="btnFullscreen" onclick="toggleMapFullscreen()"
           title="Toggle Fullscreen Map">↕️</button>
       </div>
@@ -3090,7 +3060,6 @@
     let isHeadingUp = false;
     let lastHeading = 0;
     let isWeatherOverlayOn = false;
-    let isSoundDesignOn = false;
     let weatherOverlayTimestamp = null;
     let positionMarker = null;
     let positionMarker3d = null;
@@ -3130,17 +3099,42 @@
     const ICE_EFFICIENCY_CACHE_KEY = 'tripmaster_ice_efficiency';
     let isEfficiencyManualOverride = false;
 
-    function initializeSystem() {
-      setupMap();
-      setupCharts();
-      setupSegmentedControl();
-      updateBattery();
-      loadPoiPrefs();
-      restoreLastSettings();
-      fetchIceFuelPrice();
-      fetchIceEfficiency();
-      updateFeatures(0, 0, 0, 0);
+    /* Run one start-up step. A failure in one step must not stop the others. */
+    function safeRun(label, fn) {
+      try {
+        fn();
+      } catch (e) {
+        console.error('Start-up step failed: ' + label, e);
+      }
+    }
 
+    function hasWebGL2() {
+      try {
+        const c = document.createElement('canvas');
+        return !!(c.getContext('webgl2') || c.getContext('experimental-webgl2'));
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function showMapUnavailable(message) {
+      const el = document.getElementById('map');
+      if (!el) return;
+      el.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;min-height:60px;padding:16px;text-align:center;font-family:\'JetBrains Mono\',monospace;font-size:0.6rem;line-height:1.6;color:var(--label-color);">' + message + '</div>';
+    }
+
+    function initializeSystem() {
+      safeRun('map', setupMap);
+      safeRun('charts', setupCharts);
+      safeRun('segmented control', setupSegmentedControl);
+      safeRun('battery', updateBattery);
+      safeRun('POI preferences', loadPoiPrefs);
+      safeRun('saved settings', restoreLastSettings);
+      safeRun('ICE fuel price', fetchIceFuelPrice);
+      safeRun('ICE efficiency', fetchIceEfficiency);
+      safeRun('features', function () { updateFeatures(0, 0, 0, 0); });
+
+      if (autosaveInterval) clearInterval(autosaveInterval);
       autosaveInterval = setInterval(saveLastSettings, 60000);
 
       window.onclick = function (event) {
@@ -3150,7 +3144,9 @@
       };
 
       if ('wakeLock' in navigator) {
-        navigator.wakeLock.request('screen').catch(() => { });
+        try {
+          navigator.wakeLock.request('screen').catch(function () { });
+        } catch (e) { }
       }
     }
 
@@ -3167,7 +3163,11 @@
     }
 
     function saveProfiles(profiles) {
-      localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles));
+      try {
+        localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles));
+      } catch (e) {
+        console.warn('Cannot save profiles', e);
+      }
     }
 
     function getPoiPrefs() {
@@ -3179,7 +3179,9 @@
     }
 
     function savePoiPrefs() {
-      localStorage.setItem(POI_PREFS_KEY, JSON.stringify(poiTypeEnabled));
+      try {
+        localStorage.setItem(POI_PREFS_KEY, JSON.stringify(poiTypeEnabled));
+      } catch (e) { }
     }
 
     function loadPoiPrefs() {
@@ -3764,6 +3766,15 @@
     }
 
     function setupMap() {
+      if (map) return;
+      if (typeof maplibregl === 'undefined' || !maplibregl.Map) {
+        showMapUnavailable('Map library not available. Tracking and charts still work.');
+        return;
+      }
+      if (!hasWebGL2()) {
+        showMapUnavailable('Map is not supported by this browser. Tracking and charts still work.');
+        return;
+      }
       const lightStyle = 'https://tiles.openfreemap.org/styles/liberty';
       const ROME_LNG = 12.5113;
       const ROME_LAT = 41.8919;
@@ -3895,6 +3906,7 @@
     }
 
     function setup3DMap(lat, lng) {
+      if (typeof maplibregl === 'undefined' || !maplibregl.Map || !hasWebGL2()) return;
       const lightStyle = 'https://tiles.openfreemap.org/styles/liberty';
 
       map3d = new maplibregl.Map({
@@ -3996,9 +4008,11 @@
     }
 
     function toggle3DMap() {
+      if (!map) return;
       const btn = document.getElementById('btn3DToggle');
       const map3dEl = document.getElementById('map3d');
       const mapEl = document.getElementById('map');
+      if (!map || !map3dEl || !mapEl) return;
       const center = map.getCenter();
 
       if (!is3DMode) {
@@ -4189,6 +4203,11 @@
     }
 
     function setupCharts() {
+      if (altChart) return;
+      if (typeof Chart === 'undefined') {
+        console.error('Chart library not available.');
+        return;
+      }
       const isDark = currentTheme === 'dark';
       const tickColor = isDark ? '#4a5568' : '#8892a0';
       const gridColor = isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.06)';
@@ -4553,7 +4572,8 @@
       document.getElementById('btnStart').classList.add('active');
       document.getElementById('btnStop').disabled = false;
       document.getElementById('btnReset').disabled = true;
-      document.querySelector('.header-btns button[title="EV Profiles"]').classList.add('trip-locked');
+      var profilesBtn = document.querySelector('.header-btns button[title="EV Profiles"]');
+      if (profilesBtn) profilesBtn.classList.add('trip-locked');
       document.getElementById('vehicleWeight').parentElement.classList.add('trip-locked');
       document.getElementById('elecPrice').parentElement.classList.add('trip-locked');
       document.getElementById('gpsPollingGroup').classList.add('trip-locked');
@@ -4578,8 +4598,12 @@
           if (!lastPoint || !lastPoint.time || (now - lastPoint.time) >= intervalMs) {
             updateLocation(pos);
           }
-        }, null, {
-          enableHighAccuracy: true
+        }, function (err) {
+          console.warn('GPS watch error:', err && err.message);
+        }, {
+          enableHighAccuracy: true,
+          maximumAge: 1000,
+          timeout: 30000
         });
       }
 
@@ -4592,13 +4616,13 @@
       document.getElementById('btnStart').classList.remove('active');
       document.getElementById('btnStop').disabled = true;
       document.getElementById('btnReset').disabled = false;
-      document.querySelector('.header-btns button[title="EV Profiles"]').classList.remove('trip-locked');
+      var profilesBtnStop = document.querySelector('.header-btns button[title="EV Profiles"]');
+      if (profilesBtnStop) profilesBtnStop.classList.remove('trip-locked');
       document.getElementById('vehicleWeight').parentElement.classList.remove('trip-locked');
       document.getElementById('elecPrice').parentElement.classList.remove('trip-locked');
       document.getElementById('gpsPollingGroup').classList.remove('trip-locked');
       document.getElementById('batteryCapacity').parentElement.classList.remove('trip-locked');
       isEfficiencyManualOverride = false;
-      updateSoundParameters(0);
       saveLastSettings();
     }
 
@@ -4742,8 +4766,8 @@
       }
 
       resetRouteHeatMap();
+      // initializeSystem() already recreates the charts.
       initializeSystem();
-      setupCharts();
       updateEnergyFlow(0, 0, 22);
       updateBattery();
       computeRangeEstimate();
@@ -4754,6 +4778,7 @@
     const LAST_SETTINGS_KEY = 'tripmaster_last_settings';
 
     function saveLastSettings() {
+      if (!document.getElementById('vehicleWeight')) return;
       var settings = {
         vehicleWeight: document.getElementById('vehicleWeight').value,
         windSpeed: document.getElementById('windSpeed').value,
@@ -4769,7 +4794,9 @@
         mapZoom2d: map ? map.getZoom() : (savedZoom2d !== null ? savedZoom2d : 13),
         mapZoom3d: map3d ? map3d.getZoom() : (savedZoom3d !== null ? savedZoom3d : 15)
       };
-      localStorage.setItem(LAST_SETTINGS_KEY, JSON.stringify(settings));
+      try {
+        localStorage.setItem(LAST_SETTINGS_KEY, JSON.stringify(settings));
+      } catch (e) { }
     }
 
     function restoreLastSettings() {
@@ -4874,11 +4901,13 @@
           }
 
           const mapBearing = isHeadingUp ? lastHeading : 0;
-          map.easeTo({
-            center: [longitude, latitude],
-            bearing: mapBearing,
-            duration: 300
-          });
+          if (map) {
+            map.easeTo({
+              center: [longitude, latitude],
+              bearing: mapBearing,
+              duration: 300
+            });
+          }
 
           if (positionMarker) positionMarker.setLngLat([longitude, latitude]);
 
@@ -5012,6 +5041,7 @@
     }
 
     function updateCharts(dist, alt, cons, speedKmh) {
+      if (!altChart || !consChart || !speedChart || !energyChart) return;
       const distKm = parseFloat((dist / 1000).toFixed(3));
 
       altChart.data.datasets[0].data.push({
@@ -5859,7 +5889,7 @@
                 </div>
                 <div class="summary-item">
                     <div class="summary-item-label">Total Data Points</div>
-                    <div class="summary-item-value" style="color:var(--accent-purple)">${altChart.data.datasets[0].data.length}</div>
+                    <div class="summary-item-value" style="color:var(--accent-purple)">${(altChart && altChart.data ? altChart.data.datasets[0].data.length : 0)}</div>
                 </div>
             </div>
         `;
@@ -6309,7 +6339,6 @@
       updateRouteHeatMap(distKm, consWhKm);
       updateDrivingStyle(speedKmh);
       updateCostMeter();
-      updateSoundParameters(speedKmh);
     }
   </script>
   <script>
@@ -6321,7 +6350,6 @@
         var zoomGroup = document.querySelector('.map-zoom-group');
         var fullscreen = document.querySelector('.map-fullscreen-btn');
         var weather = document.querySelector('.map-weather-btn');
-        var sound = document.querySelector('.map-sound-btn');
         var poi = document.querySelector('.map-poi-btn');
         var poiLegend = document.querySelector('.poi-panel');
         var hidden = height < 50;
@@ -6330,7 +6358,6 @@
         if (zoomGroup) zoomGroup.style.display = hidden ? 'none' : '';
         if (fullscreen) fullscreen.style.display = hidden ? 'none' : '';
         if (weather) weather.style.display = hidden ? 'none' : '';
-        if (sound) sound.style.display = hidden ? 'none' : '';
         if (poi) poi.style.display = hidden ? 'none' : '';
         if (poiLegend && hidden) poiLegend.classList.remove('visible');
       }
@@ -6338,6 +6365,7 @@
         var wrapper = document.querySelector('.map-wrapper');
         if (!wrapper) return;
         updateMapBtnVisibility(wrapper.offsetHeight);
+        if (typeof ResizeObserver === 'undefined') return;
         var ro = new ResizeObserver(function (entries) {
           for (var i = 0; i < entries.length; i++) {
             updateMapBtnVisibility(entries[i].contentRect.height);
@@ -6367,6 +6395,7 @@
           }
         }
         updateBatteryLayout();
+        if (typeof ResizeObserver === 'undefined') return;
         var ro = new ResizeObserver(function () {
           updateBatteryLayout();
         });
@@ -6539,7 +6568,7 @@
 
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function () {
-        navigator.serviceWorker.register('/sw.js', {
+        navigator.serviceWorker.register('./sw.js', {
           updateViaCache: 'none'
         }).then(function (registration) {
           console.log('ServiceWorker registration successful with scope: ', registration.scope);
@@ -6549,200 +6578,6 @@
       });
     }
 
-  </script>
-  <script>
-    const ENGINE_SOUND_FILE = 'engine-idle.mp3';
-    const ENGINE_SOUND_MAX_SPEED = 131;
-    const ENGINE_SOUND_GEARS = 5;
-    const ENGINE_SOUND_MIN_PITCH = 0.5;
-    const ENGINE_SOUND_MAX_PITCH = 2.5;
-    const ENGINE_SOUND_VOLUME = 0.55;
-    const ENGINE_FALLBACK_VOLUME = 0.18;
-    const ENGINE_RESUME_TIMEOUT = 800;
-
-    let engineAudioCtx = null;
-    let engineAudioBuffer = null;
-    let engineMasterGain = null;
-    let engineSourceNode = null;
-    let engineFallbackOsc = null;
-    let engineFallbackGain = null;
-    let engineBufferUnavailable = false;
-    let engineStartToken = 0;
-    let engineIsPlaying = false;
-
-    function computeEngineGear(speedKmh) {
-      if (speedKmh <= 0) return 1;
-      const speedPerGear = ENGINE_SOUND_MAX_SPEED / ENGINE_SOUND_GEARS;
-      return Math.min(ENGINE_SOUND_GEARS, Math.floor(speedKmh / speedPerGear) + 1);
-    }
-
-    function computeEnginePitch(speedKmh) {
-      if (speedKmh <= 0) return ENGINE_SOUND_MIN_PITCH;
-      const speedPerGear = ENGINE_SOUND_MAX_SPEED / ENGINE_SOUND_GEARS;
-      const speedInGear = (speedKmh % speedPerGear) / speedPerGear;
-      return ENGINE_SOUND_MIN_PITCH + speedInGear * (ENGINE_SOUND_MAX_PITCH - ENGINE_SOUND_MIN_PITCH);
-    }
-
-    async function loadEngineAudioBuffer() {
-      try {
-        const response = await fetch(ENGINE_SOUND_FILE);
-        const arrayBuffer = await response.arrayBuffer();
-        engineAudioBuffer = await engineAudioCtx.decodeAudioData(arrayBuffer);
-      } catch (e) {
-        console.warn('Unable to load "' + ENGINE_SOUND_FILE + '". Activating the fallback synthesizer.', e);
-        engineAudioBuffer = null;
-        engineBufferUnavailable = true;
-      }
-    }
-
-    function playEngineBufferLoop() {
-      if (!engineAudioBuffer || !engineMasterGain) return;
-      const source = engineAudioCtx.createBufferSource();
-      source.buffer = engineAudioBuffer;
-      source.loop = true;
-      source.playbackRate.value = computeEnginePitch(lastSpeedKmh);
-      source.connect(engineMasterGain);
-      source.onended = function () {
-        if (engineSourceNode === source && engineIsPlaying) playEngineBufferLoop();
-      };
-      source.start(0);
-      engineSourceNode = source;
-    }
-
-    function stopEngineBufferLoop() {
-      const source = engineSourceNode;
-      engineSourceNode = null;
-      if (!source) return;
-      source.onended = null;
-      try {
-        source.stop();
-      } catch (e) { }
-      try {
-        source.disconnect();
-      } catch (e) { }
-    }
-
-    function playFallbackSynth() {
-      if (engineFallbackOsc || !engineMasterGain) return;
-      const osc = engineAudioCtx.createOscillator();
-      const gain = engineAudioCtx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.value = 60 + (lastSpeedKmh * 3);
-      gain.gain.value = ENGINE_FALLBACK_VOLUME;
-      osc.connect(gain);
-      gain.connect(engineMasterGain);
-      osc.start();
-      engineFallbackOsc = osc;
-      engineFallbackGain = gain;
-    }
-
-    function stopFallbackSynth() {
-      const osc = engineFallbackOsc;
-      const gain = engineFallbackGain;
-      engineFallbackOsc = null;
-      engineFallbackGain = null;
-      if (!osc) return;
-      try {
-        osc.stop();
-      } catch (e) { }
-      try {
-        osc.disconnect();
-      } catch (e) { }
-      if (gain) {
-        try {
-          gain.disconnect();
-        } catch (e) { }
-      }
-    }
-
-    async function startEngineSound() {
-      const token = ++engineStartToken;
-      try {
-        const AudioCtor = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtor) return false;
-        if (!engineAudioCtx) engineAudioCtx = new AudioCtor();
-        if (engineAudioCtx.state !== 'running') {
-          const resumed = await Promise.race([
-            Promise.resolve(engineAudioCtx.resume()).then(function () { return true; }, function () { return false; }),
-            new Promise(function (resolve) { setTimeout(function () { resolve(false); }, ENGINE_RESUME_TIMEOUT); })
-          ]);
-          if (token !== engineStartToken) return false;
-          if (!resumed || engineAudioCtx.state !== 'running') return false;
-        }
-        if (!engineMasterGain) {
-          engineMasterGain = engineAudioCtx.createGain();
-          engineMasterGain.gain.value = 0;
-          engineMasterGain.connect(engineAudioCtx.destination);
-        }
-        if (!engineAudioBuffer && !engineBufferUnavailable) await loadEngineAudioBuffer();
-        if (token !== engineStartToken) return false;
-        engineIsPlaying = true;
-        if (engineAudioBuffer) playEngineBufferLoop();
-        else playFallbackSynth();
-        updateSoundParameters(lastSpeedKmh);
-        engineMasterGain.gain.setTargetAtTime(ENGINE_SOUND_VOLUME, engineAudioCtx.currentTime, 0.15);
-        return true;
-      } catch (e) {
-        console.warn('Active Sound Design could not be started.', e);
-        engineStartToken++;
-        stopEngineSound();
-        return false;
-      }
-    }
-
-    function stopEngineSound() {
-      engineStartToken++;
-      engineIsPlaying = false;
-      stopEngineBufferLoop();
-      stopFallbackSynth();
-      if (engineMasterGain && engineAudioCtx) {
-        engineMasterGain.gain.setTargetAtTime(0, engineAudioCtx.currentTime, 0.1);
-      }
-    }
-
-    function updateSoundParameters(speedKmh) {
-      const speed = Math.max(0, parseFloat(speedKmh) || 0);
-      const btn = document.getElementById('btnSoundDesign');
-      if (!isSoundDesignOn || !engineAudioCtx || !engineIsPlaying) return;
-      const pitch = computeEnginePitch(speed);
-      const now = engineAudioCtx.currentTime;
-      if (engineSourceNode && engineSourceNode.playbackRate) {
-        engineSourceNode.playbackRate.setTargetAtTime(pitch, now, 0.12);
-      }
-      if (engineFallbackOsc) {
-        engineFallbackOsc.frequency.setTargetAtTime(60 + (speed * 3), now, 0.12);
-      }
-      if (btn) {
-        btn.title = 'Active Sound Design | Gear ' + computeEngineGear(speed) + ' | Pitch ' + pitch.toFixed(2) + 'x';
-      }
-    }
-
-    async function toggleSoundDesign() {
-      if (isSoundDesignOn) {
-        isSoundDesignOn = false;
-        setSoundDesignButtonState();
-        stopEngineSound();
-        return;
-      }
-      const started = await startEngineSound();
-      if (!started) return;
-      isSoundDesignOn = true;
-      setSoundDesignButtonState();
-      updateSoundParameters(lastSpeedKmh);
-    }
-
-    function setSoundDesignButtonState() {
-      const btn = document.getElementById('btnSoundDesign');
-      if (!btn) return;
-      if (!isSoundDesignOn) {
-        btn.classList.remove('active');
-        btn.title = 'Toggle Active Sound Design';
-        return;
-      }
-      btn.classList.add('active');
-      btn.title = 'Active Sound Design | Gear ' + computeEngineGear(lastSpeedKmh) + ' | Pitch ' +
-        computeEnginePitch(lastSpeedKmh).toFixed(2) + 'x';
-    }
   </script>
   <div id="maxOverlay" class="card-maximized-overlay" onclick="closeMaximizedCard()"></div>
 </body>
