@@ -15,7 +15,12 @@
   <script
     src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js"></script>
   <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
-  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script>
+    if (typeof maplibregl === 'undefined') {
+      document.write('<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"><\/script>');
+    }
+  </script>
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Syne:wght@400;600;800&display=swap"
     rel="stylesheet">
@@ -537,7 +542,6 @@
       left: 0;
       border-radius: 2px;
       pointer-events: none;
-      /* curvatura cilindrica 3D del corpo */
       background: linear-gradient(180deg,
         rgba(255, 255, 255, 0.5) 0%,
         rgba(255, 255, 255, 0) 16%,
@@ -814,6 +818,34 @@
       color: #000;
       border-color: #ff9100;
       box-shadow: 0 2px 8px rgba(255, 145, 0, 0.4);
+    }
+
+    .map-gps-status {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      z-index: 20;
+      background: var(--card-bg);
+      border: 1px solid var(--border-color);
+      color: var(--label-color);
+      border-radius: 8px;
+      padding: 3px 6px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.5rem;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      box-shadow: var(--card-shadow);
+      pointer-events: none;
+    }
+
+    .map-gps-status.ok {
+      color: var(--secondary);
+      border-color: var(--secondary);
+    }
+
+    .map-gps-status.error {
+      color: var(--danger);
+      border-color: var(--danger);
     }
 
     /* POI Panel */
@@ -1114,7 +1146,6 @@
       box-shadow: var(--card-shadow-hover);
     }
 
-    /* Chart header bar */
     .chart-header {
       display: flex;
       align-items: center;
@@ -1245,7 +1276,6 @@
       }
     }
 
-    /* Canvas area */
     .chart-canvas-area {
       flex: 1;
       min-height: 0;
@@ -2421,7 +2451,6 @@
       display: none;
     }
 
-    /* Proportional scaling for maximized cards */
     .card-maximized .pf-row {
       gap: 16px;
     }
@@ -2764,6 +2793,7 @@
       <div class="map-wrapper">
         <div id="map"></div>
         <div id="map3d"></div>
+        <div class="map-gps-status" id="mapGpsStatus">GPS...</div>
         <div class="map-zoom-group" id="mapZoomGroup">
           <button class="map-zoom-btn" onclick="mapZoomOut()" title="Zoom Out">−</button>
           <button class="map-zoom-btn" onclick="mapCenterOnGPS()" title="Center on current GPS position">🧿</button>
@@ -3099,7 +3129,6 @@
     const ICE_EFFICIENCY_CACHE_KEY = 'tripmaster_ice_efficiency';
     let isEfficiencyManualOverride = false;
 
-    /* Run one start-up step. A failure in one step must not stop the others. */
     function safeRun(label, fn) {
       try {
         fn();
@@ -3108,13 +3137,28 @@
       }
     }
 
-    function hasWebGL2() {
+    let webglSupportCache = null;
+
+    function getWebGLSupport() {
+      if (webglSupportCache !== null) return webglSupportCache;
       try {
-        const c = document.createElement('canvas');
-        return !!(c.getContext('webgl2') || c.getContext('experimental-webgl2'));
-      } catch (e) {
-        return false;
-      }
+        const c2 = document.createElement('canvas');
+        if (c2.getContext('webgl2')) {
+          webglSupportCache = 2;
+          return webglSupportCache;
+        }
+        const c1 = document.createElement('canvas');
+        if (c1.getContext('webgl') || c1.getContext('experimental-webgl')) {
+          webglSupportCache = 1;
+          return webglSupportCache;
+        }
+      } catch (e) { }
+      webglSupportCache = 0;
+      return webglSupportCache;
+    }
+
+    function hasWebGL2() {
+      return getWebGLSupport() === 2;
     }
 
     function showMapUnavailable(message) {
@@ -3125,6 +3169,9 @@
 
     function initializeSystem() {
       safeRun('map', setupMap);
+      safeRun('GPS', function () {
+        setTimeout(askGpsFix, 600);
+      });
       safeRun('charts', setupCharts);
       safeRun('segmented control', setupSegmentedControl);
       safeRun('battery', updateBattery);
@@ -3765,153 +3812,326 @@
       return el;
     }
 
+    const MAP_VECTOR_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+    const MAP_RASTER_STYLE = {
+      version: 8,
+      sources: {
+        carto: {
+          type: 'raster',
+          tiles: [
+            'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+            'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+            'https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png'
+          ],
+          tileSize: 256,
+          maxzoom: 20,
+          attribution: 'OpenStreetMap, CARTO'
+        }
+      },
+      layers: [{
+        id: 'carto-layer',
+        type: 'raster',
+        source: 'carto'
+      }]
+    };
+    const ROME_LNG = 12.5113;
+    const ROME_LAT = 41.8919;
+
+    let map2dLayersAdded = false;
+    let map2dStyleReady = false;
+    let map2dStyleFallback = false;
+    let gpsPending = false;
+    let gpsFirstFixDone = false;
+    let gpsFixCount = 0;
+    let gpsRetryTimer = null;
+    let gpsStatusEl = null;
+    let gpsFallbackMarkerDone = false;
+
+    function setGpsStatus(state, text) {
+      if (!gpsStatusEl) gpsStatusEl = document.getElementById('mapGpsStatus');
+      if (!gpsStatusEl) return;
+      gpsStatusEl.textContent = text;
+      gpsStatusEl.className = 'map-gps-status' + (state ? ' ' + state : '');
+    }
+
+    function gpsErrorText(err) {
+      if (err && err.code === 1) return 'GPS blocked';
+      if (err && err.code === 2) return 'GPS no signal';
+      if (err && err.code === 3) return 'GPS timeout';
+      return 'GPS error';
+    }
+
+    function placePositionMarker(lat, lng) {
+      if (!map) return;
+      if (positionMarker) {
+        positionMarker.setLngLat([lng, lat]);
+        return;
+      }
+      try {
+        positionMarker = new maplibregl.Marker({
+          element: createBlueMarkerElement(),
+          anchor: 'center'
+        }).setLngLat([lng, lat]).addTo(map);
+      } catch (e) {
+        console.warn('Cannot place the GPS marker', e);
+      }
+    }
+
+    function onGpsFix(pos) {
+      gpsPending = false;
+      gpsFixCount++;
+      setGpsStatus('ok', 'GPS OK');
+      if (gpsRetryTimer) {
+        clearTimeout(gpsRetryTimer);
+        gpsRetryTimer = null;
+      }
+      placePositionMarker(pos.coords.latitude, pos.coords.longitude);
+      if (gpsFirstFixDone) return;
+      gpsFirstFixDone = true;
+      gpsFallbackMarkerDone = false;
+      if (map) {
+        try {
+          map.jumpTo({
+            center: [pos.coords.longitude, pos.coords.latitude]
+          });
+          if (savedZoom2d === null) map.setZoom(15);
+        } catch (e) { }
+      }
+      fetchWeather(pos.coords.latitude, pos.coords.longitude);
+    }
+
+    function onGpsError(err) {
+      gpsPending = false;
+      console.warn('GPS error:', err && err.message);
+      setGpsStatus('error', gpsErrorText(err));
+      if (!gpsFirstFixDone && !gpsFallbackMarkerDone) {
+        gpsFallbackMarkerDone = true;
+        placePositionMarker(ROME_LAT, ROME_LNG);
+        fetchWeather(ROME_LAT, ROME_LNG);
+      }
+      if (!gpsRetryTimer) {
+        gpsRetryTimer = setTimeout(function () {
+          gpsRetryTimer = null;
+          askGpsFix();
+        }, (err && err.code === 1) ? 60000 : 15000);
+      }
+    }
+
+    function askGpsFix() {
+      if (!navigator.geolocation) {
+        setGpsStatus('error', 'GPS not available');
+        return;
+      }
+      if (gpsPending) return;
+      gpsPending = true;
+      try {
+        navigator.geolocation.getCurrentPosition(onGpsFix, onGpsError, {
+          enableHighAccuracy: true,
+          maximumAge: 2000,
+          timeout: 20000
+        });
+      } catch (e) {
+        onGpsError({
+          code: 2,
+          message: String(e)
+        });
+      }
+    }
+
+    function add2dMapLayers() {
+      if (!map || map.getSource('trip-path-2d')) return;
+
+      map.addSource('trip-path-2d', {
+        type: 'geojson',
+        data: {
+          type: 'Feature',
+          geometry: {
+            type: 'LineString',
+            coordinates: []
+          }
+        }
+      });
+      pathLine = map.getSource('trip-path-2d');
+      map.addLayer({
+        id: 'trip-path-2d-layer',
+        type: 'line',
+        source: 'trip-path-2d',
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round'
+        },
+        paint: {
+          'line-color': '#e21017',
+          'line-width': 6,
+          'line-opacity': 1
+        }
+      });
+
+      map.addSource('route-heatmap-static', {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features: []
+        }
+      });
+      map.addLayer({
+        id: 'route-heatmap-static-layer',
+        type: 'line',
+        source: 'route-heatmap-static',
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round'
+        },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 6,
+          'line-opacity': 1
+        }
+      });
+
+      map.addSource('route-heatmap-live', {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features: []
+        }
+      });
+      map.addLayer({
+        id: 'route-heatmap-live-layer',
+        type: 'line',
+        source: 'route-heatmap-live',
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round'
+        },
+        paint: {
+          'line-color': ['get', 'color'],
+          'line-width': 6,
+          'line-opacity': 1
+        }
+      });
+    }
+
+    function on2dZoomEnd() {
+      if (!map) return;
+      savedZoom2d = map.getZoom();
+      saveLastSettings();
+    }
+
+    function on2dMapLoaded() {
+      if (!map) return;
+      map2dStyleReady = true;
+      try {
+        map.resize();
+      } catch (e) { }
+      if (!map2dLayersAdded) {
+        map2dLayersAdded = true;
+        try {
+          add2dMapLayers();
+        } catch (e) {
+          console.error('Map layers failed', e);
+        }
+      }
+      if (savedZoom2d !== null) {
+        try {
+          map.setZoom(savedZoom2d);
+        } catch (e) { }
+      }
+      map.off('zoomend', on2dZoomEnd);
+      map.on('zoomend', on2dZoomEnd);
+      askGpsFix();
+    }
+
+    function switchToRasterStyle() {
+      if (!map || map2dStyleFallback) return;
+      map2dStyleFallback = true;
+      console.warn('Map: use the light raster style.');
+      map2dLayersAdded = false;
+      try {
+        map.setStyle(MAP_RASTER_STYLE);
+      } catch (e) {
+        showMapUnavailable('Map tiles are not reachable. Tracking and charts still work.');
+      }
+    }
+
     function setupMap() {
       if (map) return;
       if (typeof maplibregl === 'undefined' || !maplibregl.Map) {
         showMapUnavailable('Map library not available. Tracking and charts still work.');
         return;
       }
-      if (!hasWebGL2()) {
+      const gl = getWebGLSupport();
+      if (!gl) {
         showMapUnavailable('Map is not supported by this browser. Tracking and charts still work.');
         return;
       }
-      const lightStyle = 'https://tiles.openfreemap.org/styles/liberty';
-      const ROME_LNG = 12.5113;
-      const ROME_LAT = 41.8919;
+      try {
+        map = new maplibregl.Map({
+          container: 'map',
+          style: (gl < 2) ? MAP_RASTER_STYLE : MAP_VECTOR_STYLE,
+          center: [ROME_LNG, ROME_LAT],
+          zoom: 13,
+          pitch: 0,
+          bearing: 0,
+          antialias: false,
+          preserveDrawingBuffer: false
+        });
+      } catch (e) {
+        console.error('Map start failed', e);
+        map = null;
+        showMapUnavailable('The map could not start on this browser. Tracking and charts still work.');
+        return;
+      }
 
-      map = new maplibregl.Map({
-        container: 'map',
-        style: lightStyle,
-        center: [ROME_LNG, ROME_LAT],
-        zoom: 13,
-        pitch: 0,
-        bearing: 0,
-        antialias: true
-      });
+      map.on('load', on2dMapLoaded);
 
-      map.on('load', () => {
-        map.addSource('trip-path-2d', {
-          type: 'geojson',
-          data: {
-            type: 'Feature',
-            geometry: {
-              type: 'LineString',
-              coordinates: []
-            }
+      map.on('style.load', function () {
+        if (!map2dLayersAdded) {
+          map2dLayersAdded = true;
+          try {
+            add2dMapLayers();
+          } catch (e) {
+            console.error('Map layers failed', e);
           }
-        });
-        pathLine = map.getSource('trip-path-2d');
-        map.addLayer({
-          id: 'trip-path-2d-layer',
-          type: 'line',
-          source: 'trip-path-2d',
-          layout: {
-            'line-join': 'round',
-            'line-cap': 'round'
-          },
-          paint: {
-            'line-color': '#e21017',
-            'line-width': 6,
-            'line-opacity': 1
-          }
-        });
-        map.addSource('route-heatmap-static', {
-          type: 'geojson',
-          data: {
-            type: 'FeatureCollection',
-            features: []
-          }
-        });
-        map.addLayer({
-          id: 'route-heatmap-static-layer',
-          type: 'line',
-          source: 'route-heatmap-static',
-          layout: {
-            'line-join': 'round',
-            'line-cap': 'round'
-          },
-          paint: {
-            'line-color': ['get', 'color'],
-            'line-width': 6,
-            'line-opacity': 1
-          }
-        });
-        map.addSource('route-heatmap-live', {
-          type: 'geojson',
-          data: {
-            type: 'FeatureCollection',
-            features: []
-          }
-        });
-        map.addLayer({
-          id: 'route-heatmap-live-layer',
-          type: 'line',
-          source: 'route-heatmap-live',
-          layout: {
-            'line-join': 'round',
-            'line-cap': 'round'
-          },
-          paint: {
-            'line-color': ['get', 'color'],
-            'line-width': 6,
-            'line-opacity': 1
-          }
-        });
-
-        if (navigator.geolocation) {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => {
-              const {
-                latitude,
-                longitude
-              } = pos.coords;
-              map.setCenter([longitude, latitude]);
-              if (savedZoom2d === null) map.setZoom(15);
-              positionMarker = new maplibregl.Marker({
-                element: createBlueMarkerElement(),
-                anchor: 'center'
-              })
-                .setLngLat([longitude, latitude])
-                .addTo(map);
-              fetchWeather(latitude, longitude);
-            },
-            () => {
-              positionMarker = new maplibregl.Marker({
-                element: createBlueMarkerElement(),
-                anchor: 'center'
-              })
-                .setLngLat([ROME_LNG, ROME_LAT])
-                .addTo(map);
-              fetchWeather(ROME_LAT, ROME_LNG);
-            }, {
-            enableHighAccuracy: true
-          }
-          );
-        } else {
-          positionMarker = new maplibregl.Marker({
-            element: createBlueMarkerElement(),
-            anchor: 'center'
-          })
-            .setLngLat([ROME_LNG, ROME_LAT])
-            .addTo(map);
-          fetchWeather(ROME_LAT, ROME_LNG);
+          try {
+            map.resize();
+          } catch (e) { }
+          askGpsFix();
         }
-
-        if (savedZoom2d !== null) map.setZoom(savedZoom2d);
-        map.on('zoomend', function () {
-          savedZoom2d = map.getZoom();
-          saveLastSettings();
-        });
       });
+
+      let mapLoadErrors = 0;
+      map.on('error', function (e) {
+        const message = (e && e.error && e.error.message) || 'unknown';
+        console.warn('Map error:', message);
+        if (map2dStyleReady) return;
+        mapLoadErrors++;
+        const style = map.getStyle();
+        if (!style || !style.layers || style.layers.length === 0 || mapLoadErrors >= 4) {
+          switchToRasterStyle();
+        }
+      });
+
+      setTimeout(function () {
+        if (map && !map2dStyleReady && !map.isStyleLoaded()) switchToRasterStyle();
+      }, 15000);
+
+      setTimeout(function () {
+        if (map) {
+          try {
+            map.resize();
+          } catch (e) { }
+        }
+      }, 600);
     }
 
     function setup3DMap(lat, lng) {
-      if (typeof maplibregl === 'undefined' || !maplibregl.Map || !hasWebGL2()) return;
+      if (typeof maplibregl === 'undefined' || !maplibregl.Map || !getWebGLSupport()) return;
       const lightStyle = 'https://tiles.openfreemap.org/styles/liberty';
 
       map3d = new maplibregl.Map({
         container: 'map3d',
-        style: lightStyle,
+        style: (getWebGLSupport() < 2) ? MAP_RASTER_STYLE : lightStyle,
         center: [lng, lat],
         zoom: 15,
         pitch: 60,
@@ -4023,7 +4243,18 @@
         map3dEl.style.display = 'block';
 
         if (!map3d) {
-          setup3DMap(center.lat, center.lng);
+          try {
+            setup3DMap(center.lat, center.lng);
+          } catch (e) {
+            console.error('3D map failed', e);
+            map3d = null;
+            is3DMode = false;
+            btn.textContent = '🌍';
+            btn.classList.remove('active');
+            map3dEl.style.display = 'none';
+            mapEl.style.display = 'block';
+            return;
+          }
           if (isWeatherOverlayOn && weatherOverlayTimestamp) {
             const applyAfterLoad = function () {
               addWeatherOverlayToMap(map3d, weatherOverlayTimestamp);
@@ -4094,7 +4325,10 @@
     }
 
     function mapCenterOnGPS() {
-      if (!navigator.geolocation) return;
+      if (!navigator.geolocation) {
+        setGpsStatus('error', 'GPS not available');
+        return;
+      }
       navigator.geolocation.getCurrentPosition(function (pos) {
         const {
           latitude,
@@ -4105,8 +4339,12 @@
           center: [longitude, latitude],
           duration: 400
         });
-      }, function () { }, {
-        enableHighAccuracy: true
+      }, function (err) {
+        setGpsStatus('error', gpsErrorText(err));
+      }, {
+        enableHighAccuracy: true,
+        maximumAge: 5000,
+        timeout: 15000
       });
     }
 
@@ -4592,6 +4830,9 @@
       }, 1000);
 
       const intervalMs = parseInt(document.getElementById('gpsPolling').value) * 1000;
+      if (!navigator.geolocation) {
+        setGpsStatus('error', 'GPS not available');
+      }
       if (navigator.geolocation) {
         pollInterval = navigator.geolocation.watchPosition((pos) => {
           const now = Date.now();
@@ -4600,6 +4841,8 @@
           }
         }, function (err) {
           console.warn('GPS watch error:', err && err.message);
+          setGpsStatus('error', gpsErrorText(err));
+          setTimeout(askGpsFix, 5000);
         }, {
           enableHighAccuracy: true,
           maximumAge: 1000,
@@ -4860,6 +5103,7 @@
     }
 
     function updateLocation(pos) {
+      setGpsStatus('ok', 'GPS OK');
       const {
         latitude,
         longitude,
